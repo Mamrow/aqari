@@ -524,6 +524,7 @@ export const translations = {
     deleteAccountError: 'تعذر حذف الحساب. حاول مرة أخرى.',
     back: 'رجوع',
     authErrorGeneric: 'تعذرت العملية. حاول مرة أخرى.',
+    authErrorSmsFailed: 'تعذر إرسال رمز التحقق إلى رقمك. تأكد من الرقم وحاول مرة أخرى بعد قليل.',
 
     priceCurrency: 'د.ل',
     areaUnit: 'م²',
@@ -1053,6 +1054,7 @@ export const translations = {
     deleteAccountError: "Couldn't delete your account. Please try again.",
     back: 'Back',
     authErrorGeneric: "Couldn't complete that. Please try again.",
+    authErrorSmsFailed: "We couldn't send the verification code to your number. Check the number and try again in a moment.",
 
     priceCurrency: 'LYD',
     areaUnit: 'm²',

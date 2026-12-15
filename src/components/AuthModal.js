@@ -19,6 +19,7 @@ import { toEnglishDigits } from '../utils/digits';
 import PhoneInput, { DEFAULT_COUNTRY, isValidPhone, toE164 } from './PhoneInput';
 import PasswordInput from './PasswordInput';
 import { pressedStyle } from '../theme/press';
+import { reportError } from '../lib/crashReporting';
 
 // Codes are 6 digits everywhere Supabase's phone provider is concerned.
 const OTP_LENGTH = 6;
@@ -131,8 +132,11 @@ export default function AuthModal() {
   }[step];
 
   // Supabase's own error messages are English-only — map the ones a user can
-  // actually provoke to localized text, and fall back to the raw message so a
-  // misconfiguration is still legible rather than swallowed.
+  // actually provoke to localized text. Anything unrecognised gets the generic
+  // message, never the raw text: a failing SMS hook comes back wrapped in a
+  // long technical message (status codes, sometimes a whole response body),
+  // and a tester saw one fill the screen on "Create account". The raw error
+  // still reaches Sentry from fail() below, which is where it's useful.
   const friendlyError = (error) => {
     const message = error?.message ?? '';
     if (message.includes('Invalid login credentials')) return t('authErrorInvalidCredentials');
@@ -157,11 +161,16 @@ export default function AuthModal() {
       return t('authErrorWeakPassword');
     }
     if (message === 'NO_PROFILE') return t('authErrorNoProfile');
-    return message || t('authErrorGeneric');
+    // The Send SMS hook (send-sms-otp → Resala) failing, timing out or being
+    // misconfigured: sign-up and "forgot password" both stop at sending the code.
+    if (/sms|hook|provider|Error sending/i.test(message)) return t('authErrorSmsFailed');
+    if (/network request failed|fetch|timeout|timed out/i.test(message)) return t('errorNetworkMessage');
+    return t('authErrorGeneric');
   };
 
   const fail = (error) => {
     console.warn('Auth failed', error);
+    reportError(error, { where: 'AuthModal', step, message: error?.message });
     Alert.alert(t('authErrorTitle'), friendlyError(error));
   };
 
