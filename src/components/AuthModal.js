@@ -78,6 +78,10 @@ export default function AuthModal() {
   // Carried from the failed sign-in so the recovery step knows which account
   // it's completing.
   const [incomplete, setIncomplete] = useState(null);
+  // Set once a reset code has been redeemed but the reset didn't finish. The
+  // code is single-use, so a retry has to skip it. Tied to the phone number it
+  // was redeemed for.
+  const [redeemedReset, setRedeemedReset] = useState(null);
 
   const onCodeStep = step === STEPS.SIGN_UP_CODE || step === STEPS.RESET_CODE;
 
@@ -99,6 +103,7 @@ export default function AuthModal() {
     setConfirmPassword('');
     setCode('');
     setCooldown(0);
+    setRedeemedReset(null);
   };
 
   const handleClose = () => {
@@ -109,6 +114,7 @@ export default function AuthModal() {
 
   const goToStep = (next) => {
     setCode('');
+    setRedeemedReset(null);
     setStep(next);
   };
 
@@ -157,20 +163,39 @@ export default function AuthModal() {
     // Leaked-password protection (Authentication → Password security) checks
     // the chosen password against HaveIBeenPwned and rejects a match. Without
     // this branch an Arabic user gets Supabase's English sentence verbatim.
-    if (message.includes('known to be weak') || message.includes('pwned')) {
+    if (
+      error?.code === 'weak_password' ||
+      message.includes('known to be weak') ||
+      message.includes('pwned')
+    ) {
       return t('authErrorWeakPassword');
+    }
+    if (
+      error?.code === 'same_password' ||
+      message.includes('should be different from the old password')
+    ) {
+      return t('authErrorSamePassword');
     }
     if (message === 'NO_PROFILE') return t('authErrorNoProfile');
     // The Send SMS hook (send-sms-otp → Resala) failing, timing out or being
     // misconfigured: sign-up and "forgot password" both stop at sending the code.
-    if (/sms|hook|provider|Error sending/i.test(message)) return t('authErrorSmsFailed');
+    // The last three alternatives are send-sms-otp's own messages.
+    if (
+      /sms|hook|provider|Error sending|send the verification code|Verification is not configured|Malformed verification request/i.test(
+        message
+      )
+    ) {
+      return t('authErrorSmsFailed');
+    }
     if (/network request failed|fetch|timeout|timed out/i.test(message)) return t('errorNetworkMessage');
     return t('authErrorGeneric');
   };
 
   const fail = (error) => {
     console.warn('Auth failed', error);
-    reportError(error, { where: 'AuthModal', step, message: error?.message });
+    // No message here: free text can carry personal data, and the exception
+    // itself is already captured.
+    reportError(error, { where: 'AuthModal', step, code: error?.code, status: error?.status });
     Alert.alert(t('authErrorTitle'), friendlyError(error));
   };
 
@@ -209,11 +234,26 @@ export default function AuthModal() {
         await sendResetCode();
         goToStep(STEPS.RESET_CODE);
       } else if (step === STEPS.RESET_CODE) {
-        await resetPasswordWithOtp({
-          phone: toE164(country, phone),
-          token: code,
-          newPassword: password,
-        });
+        const fullPhone = toE164(country, phone);
+        const redeemed = redeemedReset?.phone === fullPhone ? redeemedReset : null;
+        try {
+          await resetPasswordWithOtp({
+            phone: fullPhone,
+            token: code,
+            newPassword: password,
+            verifiedUid: redeemed?.uid,
+            passwordSaved: redeemed?.savedPassword === password,
+          });
+        } catch (error) {
+          if (error?.otpVerified) {
+            setRedeemedReset({
+              phone: fullPhone,
+              uid: error.uid,
+              savedPassword: error.passwordSaved ? password : redeemed?.savedPassword,
+            });
+          }
+          throw error;
+        }
         resetFields();
       }
     } catch (error) {
@@ -231,7 +271,8 @@ export default function AuthModal() {
       // event — that timing was the old "sometimes clears, sometimes doesn't"
       // flakiness, since it depended on whether the field regained focus.
       if (step === STEPS.SIGN_IN) setPassword('');
-      if (onCodeStep) setCode('');
+      // A redeemed reset code stays in its field: the button needs it filled.
+      if (onCodeStep && !error?.otpVerified) setCode('');
     } finally {
       setSubmitting(false);
     }
@@ -251,6 +292,7 @@ export default function AuthModal() {
       }
       setCooldown(RESEND_COOLDOWN_SECONDS);
       setCode('');
+      setRedeemedReset(null);
     } catch (error) {
       fail(error);
     } finally {

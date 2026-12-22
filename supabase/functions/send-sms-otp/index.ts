@@ -98,27 +98,40 @@ Deno.serve(async (req) => {
     return jsonError('Malformed verification request.', 400);
   }
 
-  const response = await fetch(
-    `${apiBase}/messages/send-template?sms_template_id=${encodeURIComponent(templateId)}`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      // { records: [...] }, per Resala's integration instructions. Their
-      // dashboard page shows a bare array instead; if sends fail with a 422
-      // InputValidation, that's the first thing to check. Never retried: a
-      // retry would send, and charge for, a second SMS.
-      body: JSON.stringify({ records: [{ phone, $1: otp }] }),
-    }
-  );
+  // Supabase Auth gives up on a hook after about 5 seconds, so stop first and
+  // answer with a readable message. After a timeout the SMS may still arrive;
+  // still no retry.
+  let response: Response;
+  try {
+    response = await fetch(
+      `${apiBase}/messages/send-template?sms_template_id=${encodeURIComponent(templateId)}`,
+      {
+        method: 'POST',
+        signal: AbortSignal.timeout(4000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        // { records: [...] }, per Resala's integration instructions. Their
+        // dashboard page shows a bare array instead; if sends fail with a 422
+        // InputValidation, that's the first thing to check. Never retried: a
+        // retry would send, and charge for, a second SMS.
+        body: JSON.stringify({ records: [{ phone, $1: otp }] }),
+      }
+    );
+  } catch (error) {
+    // Name and message only: never log the phone number or the code.
+    const { name, message } = error as Error;
+    if (name === 'TimeoutError') console.error('send-sms-otp: Resala timed out after 4s');
+    else console.error('send-sms-otp: could not reach Resala (not a timeout)', name, message);
+    return jsonError('Could not send the verification code. Please try again.', 502);
+  }
 
   if (!response.ok) {
     // Resala's error `type` (InsufficientCredit, AccountExpired, ...) is what
     // explains a failure, so log the body; the app only gets a generic message.
-    console.error('send-sms-otp: Resala rejected the send', response.status, await response.text());
+    console.error('send-sms-otp: Resala rejected the send', response.status, await response.text().catch(() => '(body unreadable)'));
     return jsonError('Could not send the verification code. Please try again.', 502);
   }
 

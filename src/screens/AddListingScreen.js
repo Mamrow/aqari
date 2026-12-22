@@ -46,7 +46,15 @@ import PhoneInput, { fromE164, isValidPhone, toE164 } from '../components/PhoneI
 import { isRemoteMediaUrl, uploadListingImage, uploadListingVideo } from '../utils/uploadImage';
 import { toEnglishDigits } from '../utils/digits';
 import { isVideoUrl } from '../utils/media';
+import { mapWithConcurrency } from '../utils/mapWithConcurrency';
 import { pressedStyle } from '../theme/press';
+
+// Each photo is decoded at full size to be resized, so more than a few at once
+// can run a weak Android phone out of memory.
+const UPLOAD_CONCURRENCY = 3;
+// lifecycle-cron deletes files no listing references after a day, so an upload
+// kept for a retry is only trusted for half of that.
+const UPLOAD_REUSE_MS = 12 * 60 * 60 * 1000;
 
 const INITIAL_REGION = {
   ...TRIPOLI_CENTER,
@@ -170,6 +178,8 @@ export default function AddListingScreen({ navigation, route }) {
   const [submittedListing, setSubmittedListing] = useState(null);
   const [submitError, setSubmitError] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
+  // Local uri -> { url, uploadedAt }, so a retry doesn't send finished files again.
+  const uploadedRef = useRef(new Map());
 
   useEffect(() => {
     navigation.setOptions({ title: editingId ? t('editListingTitle') : t('addListingTitle') });
@@ -363,25 +373,30 @@ export default function AddListingScreen({ navigation, route }) {
     setSubmitError(null);
     try {
       // Only freshly-picked local media needs uploading — items already on an
-      // existing listing (editing) are already public Supabase Storage URLs.
+      // existing listing (editing) are already public Supabase Storage URLs,
+      // and ones that finished in an earlier attempt are reused.
       // Uploads and the DB save are wrapped separately so the failure screen
       // can say which stage actually failed instead of one generic message
-      // for both. Progress ticks up per-file as each upload resolves — the
-      // uploads run concurrently (Promise.all), so this isn't "file 1, then
-      // file 2," just a live count of however many have finished so far.
-      const toUploadCount = images.filter((uri) => !isRemoteMediaUrl(uri)).length;
+      // for both. Progress ticks up as each upload resolves — they run
+      // concurrently, so it's a count of finished files, not "file 1, file 2".
+      const uploaded = uploadedRef.current;
+      const pending = [...new Set(images)].filter((uri) => {
+        if (isRemoteMediaUrl(uri)) return false;
+        const previous = uploaded.get(uri);
+        return !previous || Date.now() - previous.uploadedAt > UPLOAD_REUSE_MS;
+      });
       let uploadedSoFar = 0;
-      if (toUploadCount > 0) setUploadProgress({ current: 0, total: toUploadCount });
+      if (pending.length > 0) setUploadProgress({ current: 0, total: pending.length });
       let uploadedImages;
       try {
-        uploadedImages = await Promise.all(
-          images.map(async (uri) => {
-            if (isRemoteMediaUrl(uri)) return uri;
-            const result = isVideoUrl(uri) ? await uploadListingVideo(uri) : await uploadListingImage(uri);
-            uploadedSoFar += 1;
-            setUploadProgress({ current: uploadedSoFar, total: toUploadCount });
-            return result;
-          })
+        await mapWithConcurrency(pending, UPLOAD_CONCURRENCY, async (uri) => {
+          const url = isVideoUrl(uri) ? await uploadListingVideo(uri) : await uploadListingImage(uri);
+          uploaded.set(uri, { url, uploadedAt: Date.now() });
+          uploadedSoFar += 1;
+          setUploadProgress({ current: uploadedSoFar, total: pending.length });
+        });
+        uploadedImages = images.map((uri) =>
+          isRemoteMediaUrl(uri) ? uri : uploaded.get(uri).url
         );
       } catch (uploadError) {
         console.warn('Photo upload failed', uploadError);
@@ -428,6 +443,8 @@ export default function AddListingScreen({ navigation, route }) {
         const listing = await submitListing(data);
         setSubmittedListing(listing);
       }
+      // Saved, so there is nothing left to retry.
+      uploaded.clear();
     } catch (error) {
       console.warn('Listing save failed', error);
       // The submit button is disabled below the minimum, so the database's

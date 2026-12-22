@@ -613,13 +613,35 @@ export function AppProvider({ children }) {
   // service-role key, no admin API, and no emailed link. (The old flow did
   // need all three, and carried an unvalidated redirect in the emailed link
   // as a result; deleting it removes that whole class of problem.)
+  // The code is single-use, so once it has been redeemed any later failure is
+  // thrown with `otpVerified` and `uid` set. The retry passes that uid back as
+  // `verifiedUid` to skip verification, and `passwordSaved` when only loading
+  // the account failed, since saving the same password again is refused.
   const resetPasswordWithOtp = useCallback(
-    async ({ phone, token, newPassword }) => {
-      const { data, error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
-      if (error) throw error;
-      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
-      if (updateError) throw updateError;
-      await completeAuthedSession({ uid: data.user.id });
+    async ({ phone, token, newPassword, verifiedUid, passwordSaved = false }) => {
+      let uid = verifiedUid;
+      if (!uid) {
+        const { data, error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
+        if (error) throw error;
+        uid = data.user.id;
+      }
+      let saved = passwordSaved;
+      try {
+        if (!saved) {
+          const { error } = await supabase.auth.updateUser({ password: newPassword });
+          if (error) throw error;
+          saved = true;
+        }
+        await completeAuthedSession({ uid, phone });
+      } catch (error) {
+        // PROFILE_INCOMPLETE has its own recovery screen; pass it through.
+        if (error?.message !== 'PROFILE_INCOMPLETE') {
+          error.otpVerified = true;
+          error.uid = uid;
+          error.passwordSaved = saved;
+        }
+        throw error;
+      }
     },
     [completeAuthedSession]
   );

@@ -101,12 +101,15 @@ Deno.serve(async (req) => {
 
   // Approved only: a pending or rejected listing was never in front of
   // buyers, so "it's about to stop showing" would be news about nothing.
+  // Ownerless rows (owner_id is ON DELETE SET NULL) have nobody to tell, and
+  // a null in .in() below can fail the token read for every seller.
   const [soonResult, expiredResult] = await Promise.all([
     adminClient
       .from('listings')
       .select(columns)
       .eq('status', 'approved')
       .eq('listing_state', 'active')
+      .not('owner_id', 'is', null)
       .gt('expires_at', now.toISOString())
       .lte('expires_at', new Date(now.getTime() + REMIND_DAYS * DAY_MS).toISOString())
       .range(0, 9999),
@@ -115,6 +118,7 @@ Deno.serve(async (req) => {
       .select(columns)
       .eq('status', 'approved')
       .eq('listing_state', 'expired')
+      .not('owner_id', 'is', null)
       .gt('expires_at', new Date(now.getTime() - EXPIRED_LOOKBACK_DAYS * DAY_MS).toISOString())
       .range(0, 9999),
   ]);

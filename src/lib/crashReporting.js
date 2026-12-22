@@ -70,7 +70,18 @@ export function initCrashReporting() {
   });
 }
 
-const SAFE_EXTRA_KEYS = new Set(['componentStack', 'screen', 'failedTables', 'codes']);
+const SAFE_EXTRA_KEYS = new Set([
+  'componentStack',
+  'screen',
+  'failedTables',
+  'codes',
+  // AuthModal's context: which screen and step failed, and the error's short
+  // code and HTTP status. Never free text such as an error message.
+  'where',
+  'step',
+  'code',
+  'status',
+]);
 
 const stripQuery = (url) => (typeof url === 'string' ? url.split('?')[0] : url);
 
