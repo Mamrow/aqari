@@ -69,12 +69,12 @@ export default function MainTabs() {
       <Tab.Screen
         name="Home"
         component={HomeStack}
-        options={{ title: t('tabHome'), tabBarIcon: tabIcon('home') }}
+        options={{ title: t('tabHome'), tabBarAccessibilityLabel: t('tabHome'), tabBarIcon: tabIcon('home') }}
       />
       <Tab.Screen
         name="Favorites"
         component={FavoritesStack}
-        options={{ title: t('tabFavorites'), tabBarIcon: tabIcon('heart') }}
+        options={{ title: t('tabFavorites'), tabBarAccessibilityLabel: t('tabFavorites'), tabBarIcon: tabIcon('heart') }}
         listeners={({ navigation }) => ({
           tabPress: (e) => {
             // A guest tapping this tab gets the sign-in popup instead of an
@@ -119,7 +119,7 @@ export default function MainTabs() {
       <Tab.Screen
         name="MyListings"
         component={MyListingsStack}
-        options={{ title: t('tabMyListings'), tabBarIcon: tabIcon('business') }}
+        options={{ title: t('tabMyListings'), tabBarAccessibilityLabel: t('tabMyListings'), tabBarIcon: tabIcon('business') }}
         listeners={({ navigation }) => ({
           tabPress: (e) => {
             // Same gate as Favorites — a guest gets the sign-in popup
@@ -132,7 +132,7 @@ export default function MainTabs() {
       <Tab.Screen
         name="Settings"
         component={SettingsStack}
-        options={{ title: t('tabSettings'), tabBarIcon: tabIcon('settings') }}
+        options={{ title: t('tabSettings'), tabBarAccessibilityLabel: t('tabSettings'), tabBarIcon: tabIcon('settings') }}
       />
     </Tab.Navigator>
   );

@@ -10,6 +10,9 @@ import { BOOST_PURCHASES_ENABLED } from '../../config/features';
 export function PricePin({ listing, selected, colors }) {
   return (
     <View
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={`${listing.title}, ${listing.price.toLocaleString('en-US')}`}
       style={[
         styles.pricePin,
         { borderColor: colors.accent, backgroundColor: colors.surface },

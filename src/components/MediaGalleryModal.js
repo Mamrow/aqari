@@ -13,7 +13,8 @@ import { pressedStyle } from '../theme/press';
 // actually reads as a placeholder here regardless of the app's theme.
 const GALLERY_SKELETON_COLORS = { border: '#1c1c1c', skeletonHighlight: 'rgba(255,255,255,0.18)' };
 
-const ITEM_HEIGHT = Dimensions.get('window').height * 0.6;
+const WINDOW_HEIGHT = Dimensions.get('window').height;
+const ITEM_HEIGHT = WINDOW_HEIGHT * 0.6;
 // A visible gap between photos, plus the snap/counter below, is what
 // actually makes it obvious this is several photos and not one continuous
 // image — a plain edge-to-edge scroll on a solid black background gave no
@@ -64,6 +65,13 @@ export default function MediaGalleryModal({ visible, media, initialIndex, onClos
           // paged carousel — without this the scroll drifts freely and two
           // photos can sit half-visible on screen together.
           snapToInterval={ITEM_STRIDE}
+          // Room for the last photo to reach the top like the others.
+          // Without it the scroll ended early and the counter stopped at 4 of 5.
+          contentContainerStyle={
+            media.length > 1 && {
+              paddingBottom: Math.max(0, WINDOW_HEIGHT - topInset - ITEM_STRIDE),
+            }
+          }
           decelerationRate="fast"
           ItemSeparatorComponent={() => <View style={styles.separator} />}
           getItemLayout={(_, index) => ({
@@ -108,7 +116,11 @@ export default function MediaGalleryModal({ visible, media, initialIndex, onClos
         {media.length > 1 && (
           <View style={[styles.counter, { top: topInset + 16 }]}>
             <Text style={styles.counterText}>
-              {activeIndex + 1} / {media.length}
+              {/* Words, not "1 / 5": a slash between two numbers flips in
+                  Arabic and read as "5 / 1". */}
+              {t('photoCounter')
+                .replace('{current}', String(activeIndex + 1))
+                .replace('{total}', String(media.length))}
             </Text>
           </View>
         )}

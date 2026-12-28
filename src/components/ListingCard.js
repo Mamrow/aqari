@@ -3,6 +3,7 @@ import Text from './Text';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppContext } from '../context/AppContext';
 import { useT } from '../i18n/useT';
+import { roomsText } from '../i18n/roomsText';
 import { DISTRICTS } from '../data/districts';
 import { useThemeColors } from '../theme/useThemeColors';
 import { FEATURED_GOLD } from '../theme/colors';
@@ -140,7 +141,7 @@ export default function ListingCard({
                 ellipsizeMode="tail"
               >
                 {[
-                  listing.rooms ? `${listing.rooms} ${t('roomsSuffix')}` : null,
+                  listing.rooms ? roomsText(listing.rooms, language) : null,
                   `${listing.area.toLocaleString('en-US')} ${t('areaUnit')}`,
                   districtLabel,
                 ]

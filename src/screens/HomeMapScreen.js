@@ -44,6 +44,7 @@ import {
 } from '../data/propertyTypes';
 import { useT } from '../i18n/useT';
 import { useThemeColors } from '../theme/useThemeColors';
+import { listingMatchesSearch } from '../utils/searchListings';
 import { FEATURED_GOLD } from '../theme/colors';
 import { BOOST_PURCHASES_ENABLED } from '../config/features';
 import { pressedStyle } from '../theme/press';
@@ -426,6 +427,26 @@ export default function HomeMapScreen({ navigation }) {
       mapRef.current?.moveTo(district.latitude, district.longitude, DISTRICT_ZOOM);
     }
   };
+  // The map isn't mounted in list view, so a place picked there couldn't move
+  // it, and switching over showed Tripoli whatever the filter said. The short
+  // wait is for the new map: it ignores camera moves until it's attached.
+  const pickedPlaceRef = useRef(null);
+  pickedPlaceRef.current =
+    DISTRICTS.find((item) => item.key === districtFilter) ??
+    CITIES.find((item) => item.key === cityFilter) ??
+    null;
+  useEffect(() => {
+    const place = pickedPlaceRef.current;
+    if (viewMode !== 'map' || !place) return undefined;
+    const timer = setTimeout(() => {
+      mapRef.current?.moveTo(
+        place.latitude,
+        place.longitude,
+        place.city ? DISTRICT_ZOOM : CITY_ZOOM
+      );
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [viewMode]);
   const [audienceFilter, setAudienceFilter] = useState('all');
   const [filterSheetVisible, setFilterSheetVisible] = useState(false);
   // Which page of the sheet is showing. One modal, several pages — see the
@@ -531,20 +552,18 @@ export default function HomeMapScreen({ navigation }) {
             : t(DISTRICTS.find((item) => item.key === districtFilter)?.labelKey),
         ]
   );
-  const sortSummary = formatFilterSummary(
-    t('sortLabel'),
-    sortBy === 'featured' ? [] : [t(SORT_LABEL_KEYS[sortBy])]
-  );
+  const sortSummary = t(SORT_LABEL_KEYS[sortBy]);
 
   // What the badge on the Filters button counts: only choices the user
   // actively made, so the default state shows no badge at all. Sort only
   // counts in list view, where it's the only place it has any effect.
-  const activeFilterCount =
+  const narrowingFilterCount =
     (selectedPropertyTypes.length > 0 ? 1 : 0) +
     (cityFilter !== 'all' ? 1 : 0) +
     (minPrice > priceRange.min || maxPrice < priceRange.max ? 1 : 0) +
-    (showAudienceFilter && audienceFilter !== 'all' ? 1 : 0) +
-    (viewMode === 'list' && sortBy !== 'featured' ? 1 : 0);
+    (showAudienceFilter && audienceFilter !== 'all' ? 1 : 0);
+  const activeFilterCount =
+    narrowingFilterCount + (viewMode === 'list' && sortBy !== 'featured' ? 1 : 0);
 
   const sheetTitle = {
     menu: t('filtersLabel'),
@@ -589,12 +608,16 @@ export default function HomeMapScreen({ navigation }) {
   // The copy splits on whether any filter is actually on: "nothing matches
   // your filters" is wrong and confusing when there are simply no listings
   // in the area, and that's the state a brand-new user is most likely to hit.
+  // Sorting never hides anything, so it isn't counted here.
   const emptyState = {
     icon: 'search-outline',
     title: t('homeEmptyTitle'),
-    subtitle: activeFilterCount > 0 ? t('homeEmptyFilteredSubtitle') : t('homeEmptySubtitle'),
+    subtitle:
+      narrowingFilterCount > 0
+        ? t('homeEmptyFilteredSubtitle')
+        : t(searchQuery.trim() ? 'homeEmptySearchSubtitle' : 'homeEmptySubtitle'),
     action:
-      activeFilterCount > 0
+      narrowingFilterCount > 0
         ? { label: t('clearFiltersButton'), onPress: clearAllFilters }
         : undefined,
   };
@@ -621,9 +644,7 @@ export default function HomeMapScreen({ navigation }) {
       if (showAudienceFilter && audienceFilter !== 'all' && listing.audienceTarget !== audienceFilter) {
         return false;
       }
-      if (searchQuery.trim() && !listing.title.toLowerCase().includes(searchQuery.trim().toLowerCase())) {
-        return false;
-      }
+      if (!listingMatchesSearch(listing, searchQuery)) return false;
       return true;
     })
     // Featured stays the floor regardless of sortBy — only reorders within
@@ -995,22 +1016,39 @@ export default function HomeMapScreen({ navigation }) {
           )}
 
           {filteredListings.length === 0 && (
-            <View style={styles.mapEmptyOverlay} pointerEvents="box-none">
+            <View
+              style={[styles.mapEmptyOverlay, { paddingTop: contentTopOffset }]}
+              pointerEvents="box-none"
+            >
               <View
                 style={[
                   styles.mapEmptyCard,
                   { backgroundColor: colors.surface, borderColor: colors.border },
                 ]}
               >
-                <PlaceholderScreen {...emptyState} inline />
+                {/* Scrolls only when large text makes it taller than the
+                    space between the filters and the List button. */}
+                <ScrollView style={styles.mapEmptyScroll} alwaysBounceVertical={false}>
+                  <PlaceholderScreen {...emptyState} inline />
+                </ScrollView>
               </View>
             </View>
           )}
         </>
       ) : filteredListings.length === 0 ? (
-        <View style={[styles.listEmptyContainer, { paddingTop: listTopOffset }]}>
-          <PlaceholderScreen {...emptyState} />
-        </View>
+        <ScrollView
+          contentContainerStyle={[styles.listEmptyContainer, { paddingTop: listTopOffset }]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.accent}
+              progressViewOffset={listTopOffset}
+            />
+          }
+        >
+          <PlaceholderScreen {...emptyState} inline />
+        </ScrollView>
       ) : (
         <FlatList
           data={filteredListings}
@@ -1633,8 +1671,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 28,
+    // Clears the floating List button.
+    paddingBottom: 100,
+  },
+  mapEmptyScroll: {
+    flexGrow: 0,
   },
   mapEmptyCard: {
+    flexShrink: 1,
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
     paddingVertical: 8,
@@ -1648,7 +1692,10 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   listEmptyContainer: {
-    flex: 1,
+    flexGrow: 1,
+    justifyContent: 'center',
+    // Same clearance as listContent, for the floating Map button.
+    paddingBottom: 120,
   },
   topBar: {
     position: 'absolute',

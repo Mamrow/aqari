@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Linking,
   Modal,
   Pressable,
@@ -332,6 +333,9 @@ export default function AuthModal() {
       navigationBarTranslucent
     >
       <Pressable style={[styles.backdrop, { backgroundColor: colors.backdrop }]} onPress={handleClose}>
+        {/* A Modal doesn't shrink for the keyboard, so on a small phone it
+            covered the Continue button with no way to scroll to it. */}
+        <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           {/* Swallows the tap so it doesn't bubble up to the backdrop's
               onPress above — tapping inside the card must not close it. */}
@@ -623,6 +627,7 @@ export default function AuthModal() {
             </Pressable>
           </Pressable>
         </ScrollView>
+        </KeyboardAvoidingView>
       </Pressable>
     </Modal>
   );

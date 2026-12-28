@@ -32,6 +32,7 @@ import { REPORT_REASONS, REPORT_REASON_LABEL_KEYS } from '../data/reportReasons'
 import { callAgent, whatsappAgent } from '../utils/contactActions';
 import { listingWebLink } from '../utils/listingLink';
 import StatusScreen from '../components/StatusScreen';
+import { roomsText } from '../i18n/roomsText';
 import LoadingView from '../components/LoadingView';
 import { friendlyErrorMessage } from '../utils/friendlyError';
 import { isVideoUrl } from '../utils/media';
@@ -308,7 +309,9 @@ export default function ListingDetailScreen({ route, navigation }) {
               style={({ pressed }) => pressed && pressedStyle}
               onPress={() => setGalleryIndex(index)}
               accessibilityRole="imagebutton"
-              accessibilityLabel={`${index + 1} / ${listing.images.length}`}
+              accessibilityLabel={t('a11yPhotoOf')
+                .replace('{current}', String(index + 1))
+                .replace('{total}', String(listing.images.length))}
               accessibilityHint={t('a11yOpenGalleryHint')}
             >
               {isVideoUrl(uri) ? (
@@ -370,7 +373,7 @@ export default function ListingDetailScreen({ route, navigation }) {
       <Text style={[styles.title, rtlText, { color: colors.text }]}>{listing.title}</Text>
       <Text style={[styles.area, rtlText, { color: colors.textMuted }]}>
         {listing.area.toLocaleString('en-US')} {t('areaUnit')}
-        {listing.rooms ? ` · ${listing.rooms} ${t('roomsSuffix')}` : ''}
+        {listing.rooms ? ` · ${roomsText(listing.rooms, language)}` : ''}
       </Text>
 
       {(listing.propertyType || listing.listingType) && (

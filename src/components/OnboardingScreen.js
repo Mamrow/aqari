@@ -194,10 +194,10 @@ export default function OnboardingScreen({ onDone }) {
           // to left on iOS, which stranded the Arabic copy mid-screen.
           <View style={[styles.copyBlockBandRTL]}>
             <View style={[styles.copyBlockInner, { writingDirection: 'rtl' }]}>
-              <Text style={[styles.title, styles.titleRTL]}>
+              <Text maxFontSizeMultiplier={1.15} style={[styles.title, styles.titleRTL]}>
                 {displayCopy(slide.titleKey)}
               </Text>
-              <Text numberOfLines={3} style={[styles.body, styles.bodyRTL]}>
+              <Text maxFontSizeMultiplier={1.3} numberOfLines={3} style={[styles.body, styles.bodyRTL]}>
                 {displayCopy(slide.bodyKey)}
               </Text>
             </View>
@@ -206,11 +206,17 @@ export default function OnboardingScreen({ onDone }) {
           <View
             style={[styles.copyBlock, styles.copyBlockLTR, { direction: 'ltr', writingDirection: 'ltr' }]}
           >
-            <Text style={[styles.title, { textAlign: 'left', writingDirection: 'ltr', direction: 'ltr' }]}>
+            <Text
+              // The copy sits beside the photo's diagonal edge: any bigger and it
+              // runs over the picture.
+              maxFontSizeMultiplier={1.15}
+              style={[styles.title, { textAlign: 'left', writingDirection: 'ltr', direction: 'ltr' }]}
+            >
               {displayCopy(slide.titleKey)}
             </Text>
             <Text
               numberOfLines={3}
+              maxFontSizeMultiplier={1.3}
               style={[styles.body, { textAlign: 'left', writingDirection: 'ltr', direction: 'ltr' }]}
             >
               {displayCopy(slide.bodyKey)}

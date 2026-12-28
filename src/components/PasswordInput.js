@@ -43,6 +43,8 @@ export default function PasswordInput({
           style={[styles.input, { color: colors.text }]}
           value={value}
           onChangeText={onChangeText}
+          // The placeholder is our own Text, so the field has no name of its own.
+          accessibilityLabel={placeholder?.replace(' *', '')}
           placeholderTextColor={placeholderTextColor}
           autoFocus={autoFocus}
           secureTextEntry={!visible}
