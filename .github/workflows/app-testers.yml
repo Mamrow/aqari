@@ -48,6 +48,7 @@ jobs:
       - name: App settings
         working-directory: src
         run: |
+          npm ci --no-audit --no-fund >/dev/null   # eas reads app.json, whose plugins must be installed
           eas env:pull --environment production --non-interactive >/dev/null
           grep -E '^EXPO_PUBLIC_(SUPABASE_URL|SUPABASE_ANON_KEY|MAPTILER_KEY)=.' .env.local > keep && mv keep .env.local
           [ "$(wc -l < .env.local)" -eq 3 ] || { echo "::error::an app setting is missing"; exit 1; }
@@ -87,6 +88,7 @@ jobs:
       - name: App settings
         working-directory: src
         run: |
+          npm ci --no-audit --no-fund >/dev/null   # eas reads app.json, whose plugins must be installed
           eas env:pull --environment production --non-interactive >/dev/null
           grep -E '^EXPO_PUBLIC_(SUPABASE_URL|SUPABASE_ANON_KEY|MAPTILER_KEY)=.' .env.local > keep && mv keep .env.local
           [ "$(wc -l < .env.local)" -eq 3 ] || { echo "::error::an app setting is missing"; exit 1; }
