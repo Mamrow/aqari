@@ -210,53 +210,58 @@ export default Sentry.wrap(function App() {
 
   useEffect(() => {
     (async () => {
-      // Persist the default on first launch instead of only falling back to
-      // it in memory. AppContext derives its own initial language from
-      // I18nManager.isRTL and then only overrides it `if (storedLang)` — so
-      // with nothing stored, the two disagreed on a fresh install: this line
-      // forced RTL for the 'ar' default while AppContext still read 'en' off
-      // the not-yet-applied isRTL flag, rendering English text in an RTL
-      // layout (Skip on the wrong side, reversed onboarding dots).
-      let lang = await AsyncStorage.getItem(LANGUAGE_STORAGE_KEY);
-      if (!lang) {
-        lang = 'ar';
-        await AsyncStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
-      }
-      // allowRTL as well as forceRTL, and the pair is load-bearing.
-      //
-      // forceRTL(false) only means "don't force it" — it leaves the app
-      // inheriting UIKit's direction, which comes from the *device's*
-      // language. On an Arabic iPhone that's RTL, so the English app was
-      // laying its navigation bar out right-to-left: the back button sat on
-      // the right, reading "Back >".
-      //
-      // The direction prop on NavigationContainer doesn't save us here.
-      // react-native-screens only applies it when it *changes*, and its
-      // declared default is already 'ltr' — so passing 'ltr' on first mount
-      // is a no-op and the inherited direction stands. 'rtl' differs from
-      // that default, which is why Arabic looked right and English didn't.
-      //
-      // allowRTL(false) is the one that says "this app is LTR, whatever the
-      // phone is set to", and it applies natively at launch.
-      I18nManager.allowRTL(lang === 'ar');
-      I18nManager.forceRTL(lang === 'ar');
-
-      // forceRTL only takes effect at the next launch: the native layout
-      // direction is read once, at startup. So on a fresh install (the 'ar'
-      // default just written above) or on a phone whose own language pulls
-      // the other way, this whole session would render Arabic in an LTR
-      // layout — tab bar, rows and headers backwards. setLanguage already
-      // reloads to apply a change; do the same here, once. The flag stops a
-      // loop if a reload ever fails to apply the direction.
-      const wantRTL = lang === 'ar';
-      if (I18nManager.isRTL !== wantRTL) {
-        const attempted = await AsyncStorage.getItem(RTL_RELOAD_KEY);
-        if (attempted !== lang) {
-          await AsyncStorage.setItem(RTL_RELOAD_KEY, lang);
-          if (await reloadApp()) return;
+      try {
+        // Persist the default on first launch instead of only falling back to
+        // it in memory. AppContext derives its own initial language from
+        // I18nManager.isRTL and then only overrides it `if (storedLang)` — so
+        // with nothing stored, the two disagreed on a fresh install: this line
+        // forced RTL for the 'ar' default while AppContext still read 'en' off
+        // the not-yet-applied isRTL flag, rendering English text in an RTL
+        // layout (Skip on the wrong side, reversed onboarding dots).
+        let lang = await AsyncStorage.getItem(LANGUAGE_STORAGE_KEY);
+        if (!lang) {
+          lang = 'ar';
+          await AsyncStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
         }
-      } else {
-        await AsyncStorage.removeItem(RTL_RELOAD_KEY);
+        // allowRTL as well as forceRTL, and the pair is load-bearing.
+        //
+        // forceRTL(false) only means "don't force it" — it leaves the app
+        // inheriting UIKit's direction, which comes from the *device's*
+        // language. On an Arabic iPhone that's RTL, so the English app was
+        // laying its navigation bar out right-to-left: the back button sat on
+        // the right, reading "Back >".
+        //
+        // The direction prop on NavigationContainer doesn't save us here.
+        // react-native-screens only applies it when it *changes*, and its
+        // declared default is already 'ltr' — so passing 'ltr' on first mount
+        // is a no-op and the inherited direction stands. 'rtl' differs from
+        // that default, which is why Arabic looked right and English didn't.
+        //
+        // allowRTL(false) is the one that says "this app is LTR, whatever the
+        // phone is set to", and it applies natively at launch.
+        I18nManager.allowRTL(lang === 'ar');
+        I18nManager.forceRTL(lang === 'ar');
+
+        // forceRTL only takes effect at the next launch: the native layout
+        // direction is read once, at startup. So on a fresh install (the 'ar'
+        // default just written above) or on a phone whose own language pulls
+        // the other way, this whole session would render Arabic in an LTR
+        // layout — tab bar, rows and headers backwards. setLanguage already
+        // reloads to apply a change; do the same here, once. The flag stops a
+        // loop if a reload ever fails to apply the direction.
+        const wantRTL = lang === 'ar';
+        if (I18nManager.isRTL !== wantRTL) {
+          const attempted = await AsyncStorage.getItem(RTL_RELOAD_KEY);
+          if (attempted !== lang) {
+            await AsyncStorage.setItem(RTL_RELOAD_KEY, lang);
+            if (await reloadApp()) return;
+          }
+        } else {
+          await AsyncStorage.removeItem(RTL_RELOAD_KEY);
+        }
+      } catch (error) {
+        // A storage failure mustn't leave the app on the splash forever.
+        console.warn('startup direction setup failed, continuing', error);
       }
       setReady(true);
     })();

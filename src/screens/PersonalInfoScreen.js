@@ -60,13 +60,30 @@ export default function PersonalInfoScreen() {
   const phoneChanged = nextPhone !== auth.phone;
   const profileChanged = name.trim() !== (auth.name ?? '') || email.trim() !== (auth.email ?? '');
 
+  // A code belongs to the number it was sent to: editing the number drops the
+  // code form so it can't be redeemed against a different one.
+  const handlePhoneChange = (value) => {
+    if (value === phone) return;
+    setPhone(value);
+    setAwaitingPhoneCode(false);
+    setPhoneCode('');
+  };
+
   const fail = (error) => {
     console.warn('Personal info save failed', error);
     // The user gets a friendly sentence; the actual Postgres/Supabase error
     // goes where it can be read later. Without this a save failure in a
     // release build leaves no trace anywhere.
     reportError(error, { screen: 'PersonalInfo' });
-    Alert.alert(t('authErrorTitle'), friendlyErrorMessage(error, t));
+    Alert.alert(
+      t('authErrorTitle'),
+      friendlyErrorMessage(error, t, {
+        'Token has expired': 'authErrorInvalidCode',
+        'Invalid token': 'authErrorInvalidCode',
+        'already registered': 'authErrorAccountExists',
+        'already been registered': 'authErrorAccountExists',
+      })
+    );
   };
 
   const handleSaveProfile = async () => {
@@ -191,7 +208,7 @@ export default function PersonalInfoScreen() {
           <FieldLabel colors={colors}>{t('authPhonePlaceholder')}</FieldLabel>
           <PhoneInput
             value={phone}
-            onChangeText={setPhone}
+            onChangeText={handlePhoneChange}
             country={country}
             colors={colors}
             placeholder={t('authPhonePlaceholder')}

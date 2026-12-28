@@ -110,7 +110,7 @@ export default function SettingsScreen({ navigation }) {
       await updateProfile({ avatarUrl });
     } catch (error) {
       console.warn('Avatar upload failed', error);
-      Alert.alert(t('submitErrorTitle'), t('submitErrorMessage'));
+      Alert.alert(t('errorGenericTitle'), friendlyErrorMessage(error, t));
     } finally {
       setAvatarUploading(false);
     }

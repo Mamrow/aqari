@@ -107,6 +107,8 @@ export default function AuthModal() {
   };
 
   const handleClose = () => {
+    // Closing while a request is in flight would abandon the flow halfway.
+    if (submitting) return;
     resetFields();
     setStep(STEPS.SIGN_IN);
     closeAuthModal();

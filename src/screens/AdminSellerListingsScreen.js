@@ -11,6 +11,7 @@ import { useT } from '../i18n/useT';
 import { useThemeColors } from '../theme/useThemeColors';
 import { WHATSAPP_GREEN } from '../theme/colors';
 import { callAgent, whatsappAgent } from '../utils/contactActions';
+import { friendlyErrorMessage } from '../utils/friendlyError';
 import { pressedStyle } from '../theme/press';
 
 // Reached by tapping a row in AdminAgentsScreen ("Registered Sellers") —
@@ -33,13 +34,23 @@ export default function AdminSellerListingsScreen({ navigation, route }) {
     whatsappAgent(listing.agentPhone, message);
   };
 
+  // These throw when the server refuses, so each one says so.
+  const run = async (action, listingId, label) => {
+    try {
+      await action(listingId);
+    } catch (error) {
+      console.warn(`${label} failed`, error);
+      Alert.alert(t('errorGenericTitle'), friendlyErrorMessage(error, t));
+    }
+  };
+
   const handleDelete = (listing) => {
     Alert.alert(
       t('deleteListingConfirmTitle'),
       t('deleteListingConfirmMessage').replace('{title}', listing.title),
       [
         { text: t('cancel'), style: 'cancel' },
-        { text: t('delete'), style: 'destructive', onPress: () => deleteListing(listing.id) },
+        { text: t('delete'), style: 'destructive', onPress: () => run(deleteListing, listing.id, 'admin deleteListing') },
       ]
     );
   };
@@ -71,7 +82,7 @@ export default function AdminSellerListingsScreen({ navigation, route }) {
                     { backgroundColor: colors.accent },
                     pressed && pressedStyle,
                   ]}
-                  onPress={() => approveListing(item.id)}
+                  onPress={() => run(approveListing, item.id, 'approveListing')}
                 >
                   <Text style={[styles.actionText, { color: colors.accentText }]}>{t('approve')}</Text>
                 </Pressable>
@@ -81,7 +92,7 @@ export default function AdminSellerListingsScreen({ navigation, route }) {
                     { backgroundColor: colors.danger },
                     pressed && pressedStyle,
                   ]}
-                  onPress={() => rejectListing(item.id)}
+                  onPress={() => run(rejectListing, item.id, 'rejectListing')}
                 >
                   <Text style={[styles.actionText, { color: colors.accentText }]}>{t('reject')}</Text>
                 </Pressable>

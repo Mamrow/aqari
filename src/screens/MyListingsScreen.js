@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import Text from '../components/Text';
 import { useAppContext } from '../context/AppContext';
 import ListingCard from '../components/ListingCard';
@@ -45,12 +45,22 @@ export default function MyListingsScreen({ navigation }) {
   const t = useT();
   const colors = useThemeColors();
   const [searchQuery, setSearchQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const allMyListings = listings.filter((listing) => listing.agentId === getMyId());
   const myListings = allMyListings.filter((listing) =>
     searchQuery.trim()
       ? listing.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
       : true
   );
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await fetchListings();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleRenew = (listing) => {
     Alert.alert(t('renewListingConfirmTitle'), t('renewListingConfirmMessage'), [
@@ -181,6 +191,9 @@ export default function MyListingsScreen({ navigation }) {
               data={myListings}
               keyExtractor={(item) => item.id}
               contentContainerStyle={styles.listContent}
+              refreshControl={
+                <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.accent} />
+              }
               renderItem={({ item }) => {
                 const isSold = item.listingState === 'sold';
                 const isExpired = item.listingState === 'expired';

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -32,6 +32,8 @@ import { REPORT_REASONS, REPORT_REASON_LABEL_KEYS } from '../data/reportReasons'
 import { callAgent, whatsappAgent } from '../utils/contactActions';
 import { listingWebLink } from '../utils/listingLink';
 import StatusScreen from '../components/StatusScreen';
+import LoadingView from '../components/LoadingView';
+import { friendlyErrorMessage } from '../utils/friendlyError';
 import { isVideoUrl } from '../utils/media';
 import MediaGalleryModal from '../components/MediaGalleryModal';
 import GalleryImageItem from '../components/GalleryImageItem';
@@ -56,6 +58,8 @@ export default function ListingDetailScreen({ route, navigation }) {
     unblockSeller,
     language,
     dataLoading,
+    dataErrors,
+    fetchListings,
   } = useAppContext();
   const t = useT();
   const colors = useThemeColors();
@@ -94,11 +98,51 @@ export default function ListingDetailScreen({ route, navigation }) {
     };
   }, [sellerId, fetchSellerProfile]);
 
+  // A shared link or a notification can point at a listing newer than the
+  // last fetch, so ask once more before saying it doesn't exist. The ref
+  // keeps that to one request per listing; fetchedId says it has settled.
+  const requestedRef = useRef(null);
+  const [fetchedId, setFetchedId] = useState(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const needsFetch = !listing && !dataLoading && fetchedId !== listingId;
+  useEffect(() => {
+    if (!needsFetch || requestedRef.current === listingId) return;
+    requestedRef.current = listingId;
+    fetchListings()
+      .catch((error) => console.warn('listing refetch failed', error))
+      .finally(() => {
+        if (mountedRef.current) setFetchedId(listingId);
+      });
+  }, [needsFetch, listingId, fetchListings]);
+
   // A shared link or a notification can open this screen on a cold start,
   // before the listings have loaded: wait for them rather than flashing
   // "not found" for a listing that's about to appear.
-  if (!listing && dataLoading) {
-    return <StatusScreen variant="loading" />;
+  if (!listing && (dataLoading || needsFetch)) {
+    return <LoadingView />;
+  }
+
+  if (!listing && dataErrors.listings) {
+    return (
+      <StatusScreen
+        variant="error"
+        title={t('errorGenericTitle')}
+        subtitle={friendlyErrorMessage(dataErrors.listings, t)}
+        primaryAction={{
+          label: t('tryAgainButton'),
+          onPress: () => {
+            requestedRef.current = null;
+            setFetchedId(null);
+          },
+        }}
+      />
+    );
   }
 
   if (!listing) {

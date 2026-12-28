@@ -77,6 +77,7 @@ export function listingFromRow(row) {
     expiresAt: row.expires_at,
     renewedAt: row.renewed_at,
     featuredUntil: row.featured_until,
+    createdAt: row.created_at,
   };
 }
 

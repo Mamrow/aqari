@@ -20,6 +20,7 @@ import SimpleMap from '../components/map/SimpleMap';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
+import { usePreventRemove } from '@react-navigation/native';
 import { useAppContext } from '../context/AppContext';
 import BoostListingSection from '../components/BoostListingSection';
 import { BOOST_PURCHASES_ENABLED } from '../config/features';
@@ -44,7 +45,7 @@ import { photoWord } from '../i18n/pluralPhotos';
 import { useThemeColors } from '../theme/useThemeColors';
 import PhoneInput, { fromE164, isValidPhone, toE164 } from '../components/PhoneInput';
 import { isRemoteMediaUrl, uploadListingImage, uploadListingVideo } from '../utils/uploadImage';
-import { toEnglishDigits } from '../utils/digits';
+import { toPlainNumber } from '../utils/digits';
 import { isVideoUrl } from '../utils/media';
 import { mapWithConcurrency } from '../utils/mapWithConcurrency';
 import { pressedStyle } from '../theme/press';
@@ -180,6 +181,9 @@ export default function AddListingScreen({ navigation, route }) {
   const [uploadProgress, setUploadProgress] = useState(null);
   // Local uri -> { url, uploadedAt }, so a retry doesn't send finished files again.
   const uploadedRef = useRef(new Map());
+  // Both read by the leave guard, which can run before the next render.
+  const submittingRef = useRef(false);
+  const allowLeaveRef = useRef(false);
 
   useEffect(() => {
     navigation.setOptions({ title: editingId ? t('editListingTitle') : t('addListingTitle') });
@@ -262,18 +266,57 @@ export default function AddListingScreen({ navigation, route }) {
   // history underneath it (e.g. via the center "+" tab, which redirects
   // straight here — see AddListingRedirect.js), where goBack() has nothing
   // to pop and silently fails, leaving the form stuck on screen.
-  const goToMyListings = () => navigation.navigate('MyListingsHome');
+  // popTo, not navigate: React Navigation 7's navigate() would push a second
+  // My Listings on top and leave this form alive underneath it.
+  const goToMyListings = () => {
+    // A ref, so the leave guard below sees it immediately, without waiting
+    // for a render.
+    allowLeaveRef.current = true;
+    navigation.popTo('MyListingsHome');
+  };
+
+  // A new listing is unsaved once something has been typed or picked. An edit
+  // only once something differs from what the form opened with.
+  const formSnapshot = JSON.stringify([
+    title, price, area, agentPhone, description, images, listingType, propertyType,
+    rooms, [...amenities].sort(), audienceTarget, city, district,
+    location.latitude, location.longitude,
+  ]);
+  const [initialSnapshot] = useState(formSnapshot);
+  const isDirty = editingId
+    ? formSnapshot !== initialSnapshot
+    : Boolean(title || price || area || description || images.length > 0);
+
+  const confirmDiscard = (onDiscard) => {
+    Alert.alert(t('cancelListingConfirmTitle'), t('cancelListingConfirmMessage'), [
+      { text: t('stayLabel'), style: 'cancel' },
+      { text: t('discardLabel'), style: 'destructive', onPress: onDiscard },
+    ]);
+  };
 
   const handleCancel = () => {
-    if (!title && !price && !area && !description && images.length === 0) {
+    if (submittingRef.current) return;
+    if (!isDirty || allowLeaveRef.current) {
       goToMyListings();
       return;
     }
-    Alert.alert(t('cancelListingConfirmTitle'), t('cancelListingConfirmMessage'), [
-      { text: t('stayLabel'), style: 'cancel' },
-      { text: t('discardLabel'), style: 'destructive', onPress: goToMyListings },
-    ]);
+    confirmDiscard(goToMyListings);
   };
+
+  // The Android back button and the iOS back swipe don't go through the
+  // header X, and used to drop everything typed without asking.
+  usePreventRemove((isDirty || submitting) && !submittedListing, ({ data }) => {
+    if (allowLeaveRef.current) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    // Leaving mid-upload would hide whether the listing was saved.
+    if (submittingRef.current) return;
+    confirmDiscard(() => {
+      allowLeaveRef.current = true;
+      navigation.dispatch(data.action);
+    });
+  });
 
   // A close button in the header, through the same discard check as the
   // Cancel button at the bottom of the form. Reached from the "+" tab this
@@ -332,6 +375,24 @@ export default function AddListingScreen({ navigation, route }) {
     (!roomsRequired || rooms !== null) &&
     (!isChaletRental || audienceTarget !== null);
 
+  // Same conditions as canSubmit, named for the person filling in the form.
+  const missingFields = () =>
+    [
+      !title.trim() && t('listingTitleLabel'),
+      !(Number(price) > 0) && t(isChaletRental ? 'dailyPriceLabel' : 'listingPriceLabel'),
+      !(Number(area) > 0) && t('listingAreaLabel'),
+      !isValidPhone(agentCountry, agentPhone.trim()) && t('agentPhoneLabel'),
+      description.trim().length < MIN_DESCRIPTION_LENGTH &&
+        t('descriptionTooShort').replace('{min}', String(MIN_DESCRIPTION_LENGTH)),
+      roomsRequired && rooms === null && t('roomsLabel'),
+      images.length < minPhotos &&
+        t('missingPhotosItem')
+          .replace('{min}', String(minPhotos))
+          .replace('{unit}', photoWord(minPhotos, language)),
+      images.length > MAX_PHOTOS && t('tooManyPhotosMessage').replace('{max}', String(MAX_PHOTOS)),
+      isChaletRental && audienceTarget === null && t('audienceLabel'),
+    ].filter(Boolean);
+
   const handlePickImage = async () => {
     Keyboard.dismiss();
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -368,7 +429,17 @@ export default function AddListingScreen({ navigation, route }) {
   };
 
   const handleSubmit = async () => {
-    if (!canSubmit || submitting) return;
+    if (submittingRef.current) return;
+    if (!canSubmit) {
+      Alert.alert(
+        t('missingFieldsTitle'),
+        missingFields()
+          .map((item) => `• ${item}`)
+          .join('\n')
+      );
+      return;
+    }
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -434,6 +505,8 @@ export default function AddListingScreen({ navigation, route }) {
         if (existing?.status === 'rejected') {
           await resubmitRejectedListing(editingId);
         }
+        // Saved: leaving from here on loses nothing.
+        allowLeaveRef.current = true;
         Alert.alert(t('listingUpdatedTitle'), t('listingUpdatedMessage'), [
           { text: t('ok'), onPress: goToMyListings },
         ]);
@@ -441,13 +514,14 @@ export default function AddListingScreen({ navigation, route }) {
         // Offer Featured right at submission, instead of an "OK" alert that
         // immediately navigates away — see the submittedListing branch below.
         const listing = await submitListing(data);
+        allowLeaveRef.current = true;
         setSubmittedListing(listing);
       }
       // Saved, so there is nothing left to retry.
       uploaded.clear();
     } catch (error) {
       console.warn('Listing save failed', error);
-      // The submit button is disabled below the minimum, so the database's
+      // The form refuses to submit below the minimum, so the database's
       // own listings_min_photos constraint should never fire — but if it
       // does (a client running against a newer rule than it knows about),
       // say which rule was broken instead of "something went wrong".
@@ -455,6 +529,7 @@ export default function AddListingScreen({ navigation, route }) {
         friendlyErrorMessage(error, t, { listings_min_photos: 'photosMinimumErrorMessage' })
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -562,7 +637,7 @@ export default function AddListingScreen({ navigation, route }) {
         placeholderTextColor={colors.placeholderText}
         keyboardType="numeric"
         value={price}
-        onChangeText={(text) => setPrice(toEnglishDigits(text))}
+        onChangeText={(text) => setPrice(toPlainNumber(text))}
       />
 
       <RequiredLabel colors={colors} isRTL={isRTL}>{t('listingAreaLabel')}</RequiredLabel>
@@ -572,7 +647,7 @@ export default function AddListingScreen({ navigation, route }) {
         placeholderTextColor={colors.placeholderText}
         keyboardType="numeric"
         value={area}
-        onChangeText={(text) => setArea(toEnglishDigits(text))}
+        onChangeText={(text) => setArea(toPlainNumber(text))}
       />
 
       <RequiredLabel colors={colors} isRTL={isRTL}>{t('agentPhoneLabel')}</RequiredLabel>
@@ -1010,7 +1085,9 @@ export default function AddListingScreen({ navigation, route }) {
           { backgroundColor: canSubmit ? colors.accent : colors.disabled, opacity: pressed ? 0.85 : 1 },
         ]}
         onPress={handleSubmit}
-        disabled={!canSubmit || submitting}
+        // Pressable while incomplete (muted colour only), so a tap can say
+        // what is missing.
+        disabled={submitting}
       >
         {submitting ? (
           <ActivityIndicator color={colors.accentText} />

@@ -127,7 +127,7 @@ const ListingsMap = forwardRef(function ListingsMap(
       // boundsOfListings returns, so no conversion.
       cameraRef.current?.fitBounds(bounds, { padding, duration: 700 });
     },
-  }), [mapZoom, listings]);
+  }), [mapZoom, mapBounds, listings]);
 
   // MapLibre hands back bounds already in supercluster's own
   // [west, south, east, north] order, so no conversion is needed here — the

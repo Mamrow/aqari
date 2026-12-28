@@ -1,4 +1,5 @@
-import { FlatList, StyleSheet } from 'react-native';
+import { useState } from 'react';
+import { FlatList, RefreshControl, StyleSheet } from 'react-native';
 import { useAppContext } from '../context/AppContext';
 import ListingCard from '../components/ListingCard';
 import PlaceholderScreen from '../components/PlaceholderScreen';
@@ -13,6 +14,7 @@ export default function FavoritesScreen({ navigation }) {
     useAppContext();
   const t = useT();
   const colors = useThemeColors();
+  const [refreshing, setRefreshing] = useState(false);
   // Saved is a bookmark, not an exemption: a listing only stays visible here
   // while it's still something a buyer could act on anywhere else in the app.
   // Without the status/state checks, a listing an admin rejected (as a scam,
@@ -29,6 +31,15 @@ export default function FavoritesScreen({ navigation }) {
   );
   const readError = dataErrors.favorites ?? dataErrors.listings;
   const retry = () => Promise.all([fetchListings(), fetchFavorites(auth.phone)]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await retry();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   if (dataLoading) {
     return <LoadingView />;
@@ -61,6 +72,9 @@ export default function FavoritesScreen({ navigation }) {
       data={savedListings}
       keyExtractor={(item) => item.id}
       contentContainerStyle={styles.listContent}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.accent} />
+      }
       renderItem={({ item }) => (
         <ListingCard
           listing={item}

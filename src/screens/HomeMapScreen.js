@@ -9,6 +9,7 @@ import {
   StyleSheet,
   View,
   FlatList,
+  RefreshControl,
 } from 'react-native';
 import Text from '../components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -340,6 +341,15 @@ export default function HomeMapScreen({ navigation }) {
   const filterAccent = theme === 'dark' ? '#66A3FF' : colors.accent;
   const insets = useSafeAreaInsets();
   const [viewMode, setViewMode] = useState('map'); // 'map' | 'list'
+  const [refreshing, setRefreshing] = useState(false);
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await fetchListings();
+    } finally {
+      setRefreshing(false);
+    }
+  };
   // Viewport tracking and clustering now live inside ListingsMap — each
   // platform's map reports its viewport differently, so that stayed with the
   // implementation rather than leaking up here. All this screen needs back is
@@ -838,13 +848,19 @@ export default function HomeMapScreen({ navigation }) {
       const declined = await AsyncStorage.getItem(LOCATION_PRIMER_DECLINED_KEY);
       if (declined === 'true') return;
       setLocationPrimerVisible(true);
-    })();
+      // Location only decides where the map opens, so a failure here is not
+      // something to show.
+    })().catch((error) => console.warn('location check failed', error));
   }, [centerOnDeviceLocation]);
 
   const handleAllowLocation = useCallback(async () => {
     setLocationPrimerVisible(false);
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status === 'granted') centerOnDeviceLocation();
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === 'granted') centerOnDeviceLocation();
+    } catch (error) {
+      console.warn('location request failed', error);
+    }
   }, [centerOnDeviceLocation]);
 
   const handleDeclineLocation = useCallback(async () => {
@@ -853,7 +869,11 @@ export default function HomeMapScreen({ navigation }) {
     // reaches the OS — the system prompt is untouched and still available
     // from the device's own settings, so saying "not now" here forecloses
     // nothing.
-    await AsyncStorage.setItem(LOCATION_PRIMER_DECLINED_KEY, 'true');
+    try {
+      await AsyncStorage.setItem(LOCATION_PRIMER_DECLINED_KEY, 'true');
+    } catch (error) {
+      console.warn('location primer save failed', error);
+    }
   }, []);
 
   const toggleViewMode = useCallback(() => {
@@ -999,6 +1019,15 @@ export default function HomeMapScreen({ navigation }) {
             styles.listContent,
             { paddingTop: listTopOffset },
           ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.accent}
+              // Without the offset the spinner sits behind the floating header.
+              progressViewOffset={listTopOffset}
+            />
+          }
           // filteredListings is already sorted featured-first — this just
           // labels that leading run, right under the filter row above.
           ListHeaderComponent={
@@ -1148,7 +1177,8 @@ export default function HomeMapScreen({ navigation }) {
           // No animation at all: the slide dragged the dimmed backdrop up
           // with the card, so the whole screen visibly swept into place.
           animationType="none"
-          onRequestClose={closeFilterSheet}
+          // Android back steps out one page, like the sheet's own back arrow.
+          onRequestClose={sheetPage !== 'menu' ? goBackInSheet : closeFilterSheet}
           statusBarTranslucent
           navigationBarTranslucent
         >

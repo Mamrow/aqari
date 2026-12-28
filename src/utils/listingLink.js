@@ -22,8 +22,13 @@ export function listingIdFromUrl(url) {
   if (typeof url !== 'string') return null;
   for (const prefix of [APP_PREFIX, WEB_BASE]) {
     if (url.startsWith(prefix)) {
-      const id = decodeURIComponent(url.slice(prefix.length).split(/[/?#]/)[0]);
-      return id || null;
+      try {
+        const id = decodeURIComponent(url.slice(prefix.length).split(/[/?#]/)[0]);
+        return id || null;
+      } catch {
+        // A malformed escape (a truncated or hand-edited link) throws.
+        return null;
+      }
     }
   }
   return null;

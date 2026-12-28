@@ -19,14 +19,25 @@ const Tab = createBottomTabNavigator();
 // hands off to MyListingsStack's own AddListing screen the instant this tab
 // gains focus (see that file for why this is a focus effect, not a
 // tabPress-intercepting listener).
-function AddListingTabButton({ children, onPress, onLongPress, accessibilityState, testID }) {
+function AddListingTabButton({
+  children,
+  onPress,
+  onLongPress,
+  testID,
+  'aria-label': ariaLabel,
+  'aria-selected': ariaSelected,
+}) {
   const colors = useThemeColors();
   return (
     <View style={styles.addButtonWrapper}>
       <Pressable
         onPress={onPress}
         onLongPress={onLongPress}
-        accessibilityState={accessibilityState}
+        // This button has no visible text, so without a name a screen reader
+        // announces nothing. React Navigation 7 passes aria-* props.
+        accessibilityRole="button"
+        accessibilityLabel={ariaLabel}
+        accessibilityState={{ selected: Boolean(ariaSelected) }}
         testID={testID}
         style={({ pressed }) => [
           styles.addButton,
@@ -70,6 +81,7 @@ export default function MainTabs() {
         component={AddListingRedirect}
         options={{
           tabBarLabel: () => null,
+          tabBarAccessibilityLabel: t('addListingTitle'),
           tabBarIcon: () => <Ionicons name="add" size={28} color={colors.accentText} />,
           tabBarButton: (props) => <AddListingTabButton {...props} />,
         }}

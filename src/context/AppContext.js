@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Alert, DevSettings, I18nManager, useColorScheme } from 'react-native';
+import { Alert, AppState, DevSettings, I18nManager, useColorScheme } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LANGUAGE_STORAGE_KEY, ONBOARDING_SEEN_KEY } from '../i18n/constants';
 import { supabase } from '../lib/supabase';
@@ -25,6 +25,11 @@ import { registerForPushNotificationsAsync } from '../utils/pushNotifications';
 import { removeListingMedia } from '../utils/uploadImage';
 
 const STORAGE_KEY = '@aqari/app_state';
+// Waits between retries of a failed profile read; 60s from then on.
+const PROFILE_RETRY_DELAYS = [2000, 5000, 15000, 30000];
+const PROFILE_RETRY_MAX_DELAY = 60000;
+// How old the listings must be before coming back to the app refetches them.
+const FOREGROUND_REFRESH_AFTER_MS = 60000;
 
 const initialState = {
   auth: {
@@ -73,14 +78,30 @@ export function AppProvider({ children }) {
   // the real stored value has landed.
   const [showOnboarding, setShowOnboarding] = useState(false);
   const pendingActionRef = useRef(null);
+  // Who is signed in, and what they've saved and blocked, as of now. A
+  // callback parked by requireAuth was created while signed out and replays
+  // after sign-in, so anything it closed over is stale — it reads these.
+  // applyProfile and resetSignedOut also write identityRef directly, because
+  // the replay happens before the next render.
+  const identityRef = useRef({ uid: null, phone: null, loggedIn: false });
+  identityRef.current = { uid: authUid, phone: auth.phone, loggedIn: auth.loggedIn };
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  const blockedRef = useRef(blockedSellers);
+  blockedRef.current = blockedSellers;
+  // True while Supabase holds a session that the app sign-in never finished
+  // with (no profile yet, or a reset that stopped halfway).
+  const unfinishedSessionRef = useRef(false);
 
   // Checks the real, server-side admin allowlist for whichever account is
   // currently signed in — not anything client-side/spoofable.
   const refreshIsAdmin = useCallback(async () => {
     const { data, error } = await supabase.rpc('am_i_admin');
     if (error) {
+      // Keep what we had: a network blip must not throw an admin out of the
+      // admin tabs. It starts false, is reset on sign-out, and the server
+      // enforces admin rights regardless of what this says.
       console.warn('am_i_admin error', error);
-      setIsAdmin(false);
       return;
     }
     setIsAdmin(Boolean(data));
@@ -90,6 +111,7 @@ export function AppProvider({ children }) {
   // single place that translates "a profile row" into what the UI reads.
   const applyProfile = useCallback((row) => {
     const profile = profileFromRow(row);
+    identityRef.current = { uid: row.auth_uid, phone: profile.phone, loggedIn: true };
     setAuth({
       loggedIn: true,
       name: profile.name,
@@ -118,11 +140,12 @@ export function AppProvider({ children }) {
   //   * getSession() is awaited because "is anyone signed in" decides
   //     between MainTabs and AdminTabs, and it usually resolves from
   //     encrypted local storage without touching the network.
-  //   * The profiles read is NOT awaited. It's a network round-trip that
+  //   * The profiles read is not here at all. It's a network round-trip that
   //     took ~700ms on a good connection in a real trace (Sentry 7756774873)
   //     and nothing on the first screen depends on it — the map is public.
   //     Blocking on it is what made launch sit on the splash for seconds on
-  //     a slow link. Name and avatar simply fill in a moment later.
+  //     a slow link. It has its own effect below, which can retry it, and
+  //     name and avatar simply fill in a moment later.
   useEffect(() => {
     (async () => {
       try {
@@ -144,15 +167,6 @@ export function AppProvider({ children }) {
 
         // Render now.
         setHydrated(true);
-
-        if (session) {
-          const { data: profileRow, error } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('auth_uid', session.user.id)
-            .maybeSingle();
-          if (!error && profileRow) applyProfile(profileRow);
-        }
       } catch (error) {
         // Nothing in here is allowed to strand the app on the launch
         // screen. A corrupt preferences blob or an unreadable session used
@@ -164,7 +178,61 @@ export function AppProvider({ children }) {
         setHydrated(true);
       }
     })();
-  }, [applyProfile]);
+  }, []);
+
+  // Loads the signed-in account's profile whenever there's a session without
+  // one: at launch, or after a token refresh brings the session back. A failed
+  // read is retried, since giving up would leave the app looking signed out
+  // until the next launch. A successful read with no row is an answer (the
+  // account is incomplete), so that one stops.
+  const profileRetryRef = useRef(null);
+  useEffect(() => {
+    if (!hydrated || !authUid || auth.loggedIn) return undefined;
+    let cancelled = false;
+    let done = false;
+    let loading = false;
+    let attempt = 0;
+    let timer = null;
+    const load = async () => {
+      if (cancelled || done || loading) return;
+      clearTimeout(timer);
+      loading = true;
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('auth_uid', authUid)
+          .maybeSingle();
+        if (cancelled) return;
+        if (error) throw error;
+        done = true;
+        if (!data) return;
+        applyProfile(data);
+        // A tap made before this landed was asked to sign in. It turns out
+        // they already are, so carry on with what they tapped.
+        const pending = pendingActionRef.current;
+        if (pending && !unfinishedSessionRef.current) {
+          pendingActionRef.current = null;
+          setAuthModalVisible(false);
+          pending();
+        }
+      } catch (error) {
+        if (cancelled) return;
+        console.warn('profile load failed, will retry', error);
+        timer = setTimeout(load, PROFILE_RETRY_DELAYS[attempt] ?? PROFILE_RETRY_MAX_DELAY);
+        attempt += 1;
+      } finally {
+        loading = false;
+      }
+    };
+    profileRetryRef.current = load;
+    load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      profileRetryRef.current = null;
+    };
+  }, [hydrated, authUid, auth.loggedIn, applyProfile]);
 
   // Admin status is tied to the real account, not any local state — recheck
   // whenever the underlying session changes (sign in/out).
@@ -201,6 +269,34 @@ export function AppProvider({ children }) {
     })();
   }, [authUid, auth.phone]);
 
+  // Everything that goes back to signed-out, however the session ended.
+  const resetSignedOut = useCallback(() => {
+    identityRef.current = { uid: null, phone: null, loggedIn: false };
+    unfinishedSessionRef.current = false;
+    // So signing back in to the same account registers the token again.
+    pushRegisteredForRef.current = null;
+    setAuth(initialState.auth);
+    setAuthUid(null);
+    setIsAdmin(false);
+  }, []);
+
+  // Keeps up with session changes the app didn't start itself. An expired
+  // token with no network at launch gives a null session although it is still
+  // stored; auth-js refreshes it later and only says so here. SIGNED_IN is
+  // ignored on purpose, as it would race sign-up and password reset.
+  // Nothing in this callback may await or call supabase: auth-js runs it
+  // while holding its lock, so that deadlocks.
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        resetSignedOut();
+      } else if (event === 'TOKEN_REFRESHED' && session && !unfinishedSessionRef.current) {
+        setAuthUid(session.user.id);
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, [resetSignedOut]);
+
   // Only theme is a pure local UI preference now — everything identity-related
   // (auth/role) always comes fresh from the real account, not this blob.
   // Persists the raw preference ('system' included), not the resolved
@@ -208,7 +304,9 @@ export function AppProvider({ children }) {
   // what lets it keep following the OS setting across app restarts.
   useEffect(() => {
     if (!hydrated) return;
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: themePreference }));
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: themePreference })).catch((error) =>
+      console.warn('theme save failed', error)
+    );
   }, [hydrated, themePreference]);
 
   const recordDataError = useCallback((key, error) => {
@@ -235,7 +333,17 @@ export function AppProvider({ children }) {
   // Re-runs on sign-in and sign-out, because authUid is in its dependencies
   // and the effect below re-calls it: the same listings come back with, or
   // without, the contact columns.
+  //
+  // Resolves false if the read failed. Only the newest request may write
+  // state: a slow signed-out read finishing late would otherwise replace the
+  // signed-in one.
+  const listingsRequestRef = useRef(0);
+  const lastListingsFetchRef = useRef(0);
   const fetchListings = useCallback(async () => {
+    listingsRequestRef.current += 1;
+    const request = listingsRequestRef.current;
+    lastListingsFetchRef.current = Date.now();
+
     const read = (columns) =>
       supabase.from('listings').select(columns).order('created_at', { ascending: false });
 
@@ -254,13 +362,19 @@ export function AppProvider({ children }) {
       ({ data, error } = await read('*'));
     }
 
+    if (request !== listingsRequestRef.current) return !error;
     if (error) {
       recordDataError('listings', error);
-      return;
+      return false;
     }
     clearDataError('listings');
     setListings((data ?? []).map(listingFromRow));
+    return true;
   }, [authUid, clearDataError, recordDataError]);
+  // For callbacks created once, which would otherwise keep calling the first
+  // render's signed-out fetchListings.
+  const fetchListingsRef = useRef(fetchListings);
+  fetchListingsRef.current = fetchListings;
 
   /**
    * The seller's number for one listing, read as the signed-in account.
@@ -379,11 +493,21 @@ export function AppProvider({ children }) {
   // first render on. Agents (admin-only "Registered Agents" page) fetches in
   // the background instead of making every screen wait on data most never touch.
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated) return undefined;
+    // A superseded run mustn't end the loading state of the one that
+    // replaced it.
+    let superseded = false;
     setDataLoading(true);
-    fetchListings().finally(() => setDataLoading(false));
+    fetchListings()
+      .catch((error) => recordDataError('listings', error))
+      .finally(() => {
+        if (!superseded) setDataLoading(false);
+      });
     fetchAgents();
-  }, [hydrated, fetchListings, fetchAgents]);
+    return () => {
+      superseded = true;
+    };
+  }, [hydrated, fetchListings, fetchAgents, recordDataError]);
 
   // Favorites are phone-scoped, so they have to wait for the profile —
   // which now arrives after the first render rather than before it. Their
@@ -400,6 +524,35 @@ export function AppProvider({ children }) {
   useEffect(() => {
     fetchBlockedSellers(authUid);
   }, [authUid, fetchBlockedSellers]);
+
+  // Coming back to the app after it was in the background: resume token
+  // refresh, retry a profile that never loaded, and refresh what may have
+  // changed meanwhile. 'inactive' alone (notification shade, a system dialog)
+  // doesn't count. Reports are left out, as refetching them flashes a loading
+  // view.
+  useEffect(() => {
+    let wasBackgrounded = false;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        wasBackgrounded = true;
+        supabase.auth.stopAutoRefresh();
+        return;
+      }
+      if (state !== 'active' || !wasBackgrounded) return;
+      wasBackgrounded = false;
+      supabase.auth.startAutoRefresh();
+      profileRetryRef.current?.();
+      // Zero means the first load hasn't started yet.
+      const last = lastListingsFetchRef.current;
+      if (!last || Date.now() - last <= FOREGROUND_REFRESH_AFTER_MS) return;
+      const { uid, phone } = identityRef.current;
+      const warn = (error) => console.warn('foreground refresh failed', error);
+      fetchListingsRef.current().catch(warn);
+      fetchFavorites(phone).catch(warn);
+      if (uid) refreshIsAdmin().catch(warn);
+    });
+    return () => subscription.remove();
+  }, [fetchFavorites, refreshIsAdmin]);
 
   // Changing language flips RTL/LTR, and React Native only applies a
   // direction change when the app restarts — forceRTL on its own updates a
@@ -453,9 +606,13 @@ export function AppProvider({ children }) {
 
   // Gate: runs `action` immediately if signed in, otherwise opens the
   // sign-in/sign-up modal and replays `action` once auth completes.
+  // Reads the ref, not `auth`: a replayed action can call a callback it
+  // captured while signed out (block seller does, after its confirm dialog),
+  // and that stale copy must not reopen the sign-in modal. The dependency
+  // stays so effects keyed on requireAuth still re-run on sign-in.
   const requireAuth = useCallback(
     (action) => {
-      if (auth.loggedIn) {
+      if (identityRef.current.loggedIn) {
         action?.();
         return true;
       }
@@ -469,6 +626,17 @@ export function AppProvider({ children }) {
   const closeAuthModal = useCallback(() => {
     pendingActionRef.current = null;
     setAuthModalVisible(false);
+    // Walking away mid-flow must not leave a session behind that the app
+    // shows as signed out.
+    if (unfinishedSessionRef.current) {
+      unfinishedSessionRef.current = false;
+      supabase.auth
+        .signOut({ scope: 'local' })
+        .then(({ error }) => {
+          if (error) console.warn('abandoned sign-in sign-out error', error);
+        })
+        .catch((error) => console.warn('abandoned sign-in sign-out error', error));
+    }
   }, []);
 
   // Everything that has to happen once a session exists, whichever door the
@@ -478,7 +646,9 @@ export function AppProvider({ children }) {
   // name, and only the sign-up path is allowed to write one.
   const completeAuthedSession = useCallback(
     async ({ uid, phone, name }) => {
-      setAuthUid(uid);
+      // There's a session from here on, but no sign-in until the profile is
+      // in hand. authUid is only set then.
+      unfinishedSessionRef.current = true;
 
       let profileRow;
       if (name) {
@@ -517,7 +687,9 @@ export function AppProvider({ children }) {
         profileRow = data;
       }
 
+      setAuthUid(uid);
       applyProfile(profileRow);
+      unfinishedSessionRef.current = false;
       refreshIsAdmin();
 
       setAuthModalVisible(false);
@@ -624,6 +796,7 @@ export function AppProvider({ children }) {
         const { data, error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
         if (error) throw error;
         uid = data.user.id;
+        unfinishedSessionRef.current = true;
       }
       let saved = passwordSaved;
       try {
@@ -847,8 +1020,9 @@ export function AppProvider({ children }) {
 
     setAuth((prev) => ({ ...prev, phone: row.phone }));
     // Listings carry the number in two places the UI reads directly, so
-    // refetch rather than patching each one locally.
-    fetchListings();
+    // refetch rather than patching each one locally. Through the ref: this
+    // function is captured by [] callbacks, whose fetchListings is signed-out.
+    fetchListingsRef.current();
   };
 
   /** Redeems the code sent to the new number — `type: 'phone_change'`. */
@@ -871,13 +1045,9 @@ export function AppProvider({ children }) {
         .eq('auth_uid', authUid);
       if (error) console.warn('push token clear error', error);
     }
-    // So signing back in to the same account registers the token again.
-    pushRegisteredForRef.current = null;
     await supabase.auth.signOut();
-    setAuth(initialState.auth);
-    setAuthUid(null);
-    setIsAdmin(false);
-  }, [authUid]);
+    resetSignedOut();
+  }, [authUid, resetSignedOut]);
 
   // Actually deletes the account (not just local state) — the auth.users row
   // itself, via the delete-account Edge Function (see supabase/functions),
@@ -892,17 +1062,14 @@ export function AppProvider({ children }) {
     // and video) still fits well inside it.
     const { error } = await supabase.functions.invoke('delete-account', { timeout: 60000 });
     if (error) throw error;
-    pushRegisteredForRef.current = null;
     // Local only. A global sign-out calls the server to revoke the session,
     // but the user it belongs to was just deleted, so that call hung, and
     // with it this function: the account was gone and the session dropped,
     // but Settings kept spinning forever. There's nothing left on the server
     // to sign out of.
     await supabase.auth.signOut({ scope: 'local' });
-    setAuth(initialState.auth);
-    setAuthUid(null);
-    setIsAdmin(false);
-  }, []);
+    resetSignedOut();
+  }, [resetSignedOut]);
 
   /**
    * A seller's public profile — name, photo, verified, join date — via the
@@ -1038,19 +1205,37 @@ export function AppProvider({ children }) {
   // The signed-in phone number is this device's real per-person identity.
   const getMyId = useCallback(() => auth.phone ?? null, [auth.phone]);
 
+  // Latest save/block tap per item, so a slow insert can't undo a later one.
+  const savedIntentRef = useRef(new Map());
+  const blockIntentRef = useRef(new Map());
+
   const toggleSave = useCallback(
     (listingId) => {
       requireAuth(() => {
-        const uid = getMyId();
-        const alreadySaved = saved.includes(listingId);
+        const { uid, phone } = identityRef.current;
+        const alreadySaved = savedRef.current.includes(listingId);
+        const intent = (savedIntentRef.current.get(listingId) ?? 0) + 1;
+        savedIntentRef.current.set(listingId, intent);
         setSaved((prev) =>
           alreadySaved ? prev.filter((id) => id !== listingId) : [...prev, listingId]
         );
         const query = alreadySaved
-          ? supabase.from('favorites').delete().eq('user_id', uid).eq('listing_id', listingId)
-          : supabase.from('favorites').insert({ user_id: uid, listing_id: listingId, owner_id: authUid });
+          ? supabase.from('favorites').delete().eq('user_id', phone).eq('listing_id', listingId)
+          : supabase.from('favorites').insert({ user_id: phone, listing_id: listingId, owner_id: uid });
         query.then(({ error }) => {
-          if (!error) return;
+          // 23505: the row is already there, which is what was asked for.
+          if (!error || (!alreadySaved && error.code === '23505')) {
+            // A fetchFavorites running alongside may have overwritten the
+            // optimistic add.
+            if (
+              !alreadySaved &&
+              savedIntentRef.current.get(listingId) === intent &&
+              identityRef.current.phone === phone
+            ) {
+              setSaved((prev) => (prev.includes(listingId) ? prev : [...prev, listingId]));
+            }
+            return;
+          }
           recordDataError('favorites', error);
           setSaved((prev) =>
             alreadySaved
@@ -1062,7 +1247,7 @@ export function AppProvider({ children }) {
         });
       });
     },
-    [requireAuth, getMyId, saved, authUid, recordDataError]
+    [requireAuth, recordDataError]
   );
 
   // Block/unblock a seller (Apple Guideline 1.2 UGC safety: report + block).
@@ -1073,28 +1258,39 @@ export function AppProvider({ children }) {
   const blockSeller = useCallback(
     (phone) => {
       requireAuth(() => {
-        if (blockedSellers.includes(phone)) return;
+        const { uid } = identityRef.current;
+        if (blockedRef.current.includes(phone)) return;
+        const intent = (blockIntentRef.current.get(phone) ?? 0) + 1;
+        blockIntentRef.current.set(phone, intent);
         setBlockedSellers((prev) => [...prev, phone]);
         supabase
           .from('blocked_sellers')
-          .insert({ owner_id: authUid, blocked_phone: phone })
+          .insert({ owner_id: uid, blocked_phone: phone })
           .then(({ error }) => {
-            if (!error) return;
+            // Same two cases as toggleSave: already there, or overwritten by
+            // a concurrent fetchBlockedSellers.
+            if (!error || error.code === '23505') {
+              if (blockIntentRef.current.get(phone) === intent && identityRef.current.uid === uid) {
+                setBlockedSellers((prev) => (prev.includes(phone) ? prev : [...prev, phone]));
+              }
+              return;
+            }
             recordDataError('blockedSellers', error);
             setBlockedSellers((prev) => prev.filter((item) => item !== phone));
           });
       });
     },
-    [requireAuth, blockedSellers, authUid, recordDataError]
+    [requireAuth, recordDataError]
   );
 
   const unblockSeller = useCallback(
     (phone) => {
+      blockIntentRef.current.set(phone, (blockIntentRef.current.get(phone) ?? 0) + 1);
       setBlockedSellers((prev) => prev.filter((item) => item !== phone));
       supabase
         .from('blocked_sellers')
         .delete()
-        .eq('owner_id', authUid)
+        .eq('owner_id', identityRef.current.uid)
         .eq('blocked_phone', phone)
         .then(({ error }) => {
           if (!error) return;
@@ -1102,7 +1298,7 @@ export function AppProvider({ children }) {
           setBlockedSellers((prev) => (prev.includes(phone) ? prev : [...prev, phone]));
         });
     },
-    [authUid, recordDataError]
+    [recordDataError]
   );
 
   // Listing cap removed for now (agents can add unlimited listings) — subscription

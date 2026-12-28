@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, FlatList, I18nManager, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, FlatList, I18nManager, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import Text from '../components/Text';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -37,6 +37,7 @@ export default function AdminApprovalsScreen({ navigation }) {
   // see the RTL note in CLAUDE.md. (TextInputs follow different rules.)
   const rtlText = { textAlign: 'left' };
   const [searchQuery, setSearchQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   const matchesSearch = (listing) => {
     const query = searchQuery.trim().toLowerCase();
@@ -53,6 +54,15 @@ export default function AdminApprovalsScreen({ navigation }) {
   // fetchListings) — not grouped by status. Admin wants to review in the
   // order things actually came in, regardless of pending/approved/rejected.
   const sortedListings = listings.filter(matchesSearch);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await fetchListings();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleWhatsapp = (listing) => {
     const message = t('adminContactMessageTemplate').replace('{title}', listing.title);
@@ -161,6 +171,9 @@ export default function AdminApprovalsScreen({ navigation }) {
           data={sortedListings}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.accent} />
+          }
           renderItem={({ item }) => (
             <View style={styles.row}>
               <ListingCard
