@@ -12,7 +12,7 @@ on:
     branches: [agent-testers]
 permissions:
   contents: read
-concurrency: { group: app-testers, cancel-in-progress: true }
+concurrency: { group: "app-testers-${{ github.sha }}", cancel-in-progress: true }
 env:
   APP_ID: com.mamrow.aqari
   APP_BRANCH: claude/gallant-edison-1okrbx
@@ -70,7 +70,7 @@ jobs:
         if: always()
         with: { name: results-build-log-android, path: results.enc/, retention-days: 7 }
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -80,8 +80,8 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
-      - name: Latest Xcode
-        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Xcode version
+        run: xcodebuild -version
       - uses: expo/expo-github-action@v8
         with: { eas-version: latest, token: "${{ secrets.EXPO_TOKEN }}" }
       # Only the three public keys the app needs; everything else is dropped.
@@ -151,7 +151,7 @@ jobs:
         with: { name: "results-check-android", path: results.enc/, retention-days: 14 }
   check-ios:
     needs: [build-ios]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -163,8 +163,8 @@ jobs:
         run: |
           openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app-ios.tgz -pass env:ARTIFACT_PASSPHRASE
           mkdir -p app && tar xzf app-ios.tgz -C app
-      - name: Latest Xcode
-        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Xcode version
+        run: xcodebuild -version
       - name: Tools
         run: |
           bash scripts/ios/install_axe.sh
@@ -263,7 +263,7 @@ jobs:
   testers-ios:
     needs: [plan, build-ios]
     if: needs.plan.outputs.token == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -279,8 +279,8 @@ jobs:
         run: |
           openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app-ios.tgz -pass env:ARTIFACT_PASSPHRASE
           mkdir -p app && tar xzf app-ios.tgz -C app
-      - name: Latest Xcode
-        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Xcode version
+        run: xcodebuild -version
       - name: Tools
         run: |
           bash scripts/ios/install_axe.sh
