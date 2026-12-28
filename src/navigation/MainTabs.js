@@ -57,7 +57,15 @@ export default function MainTabs() {
   const { auth, requireAuth } = useAppContext();
 
   return (
-    <Tab.Navigator screenOptions={{ headerShown: false, tabBarLabelPosition: 'below-icon' }}>
+    <Tab.Navigator
+      screenOptions={{
+        headerShown: false,
+        tabBarLabelPosition: 'below-icon',
+        // At the largest text sizes Android cut the names off ("Favorit…").
+        // iOS already keeps tab names at one size.
+        tabBarAllowFontScaling: false,
+      }}
+    >
       <Tab.Screen
         name="Home"
         component={HomeStack}
