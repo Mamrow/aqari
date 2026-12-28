@@ -32,6 +32,7 @@ jobs:
             PERSONAS=all PLATFORM=ios python3 scripts/matrix.py
             [ -n "$T" ] && echo token=true || echo token=false; } >> "$GITHUB_OUTPUT"
   build-android:
+    if: ${{ !contains(github.event.head_commit.message, '[ios only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -55,6 +56,9 @@ jobs:
       - name: Make the test build look-only
         working-directory: src
         run: node ../prepare_app.js && git log -1 --format='Testing %h %s'
+      # The generated project's 2 GB / 512 MB ran out in lint; this file wins over it.
+      - name: Give Gradle more memory
+        run: mkdir -p ~/.gradle && echo 'org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=2g' >> ~/.gradle/gradle.properties
       - name: Build
         env: { SENTRY_DISABLE_AUTO_UPLOAD: "true", EXPO_TOKEN: "" }
         run: bash scripts/build/android.sh src expo
@@ -70,6 +74,7 @@ jobs:
         if: always()
         with: { name: results-build-log-android, path: results.enc/, retention-days: 7 }
   build-ios:
+    if: ${{ !contains(github.event.head_commit.message, '[android only]') }}
     runs-on: macos-26
     timeout-minutes: 90
     steps:
