@@ -1,0 +1,29 @@
+# One-off: opens the already built iPhone test app and saves the crash report (encrypted).
+name: iPhone crash report
+on:
+  push:
+    branches: [ios-crash-check]
+permissions: { contents: read, actions: read }
+env: { APP_ID: com.mamrow.aqari }
+jobs:
+  crash:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: app-ios, run-id: 52348165635, github-token: "${{ github.token }}" }
+      - name: Decrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app-ios.tgz -pass env:ARTIFACT_PASSPHRASE
+          mkdir -p app && tar xzf app-ios.tgz -C app
+      - name: Open the app as built, then signed
+        run: bash open_app.sh
+      - name: Encrypt results
+        if: always()
+        run: bash scripts/encrypt_results.sh crash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: results-crash, path: results.enc/, retention-days: 7 }
