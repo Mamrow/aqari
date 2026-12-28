@@ -1,0 +1,334 @@
+# AI testers for Aqari, on Android emulators and iPhone simulators.
+# Based on https://github.com/pierridotite/mobile-agent-testers (MIT, see LICENSE).
+# Lives on its own branch and runs when that branch is pushed, or re-run by
+# hand; it never touches master, the stores or the published update. Test
+# builds are look-only (prepare_app.js). Results are encrypted, because this
+# repository is public.
+# The launch checks need no AI. The testers start only once the
+# CLAUDE_CODE_OAUTH_TOKEN secret exists.
+name: App testers
+on:
+  push:
+    branches: [agent-testers]
+permissions:
+  contents: read
+concurrency: { group: app-testers, cancel-in-progress: true }
+env:
+  APP_ID: com.mamrow.aqari
+  APP_BRANCH: claude/gallant-edison-1okrbx
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.m.outputs.android }}
+      ios: ${{ steps.m.outputs.ios }}
+      token: ${{ steps.m.outputs.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        env: { T: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
+        run: |
+          { PERSONAS=all PLATFORM=android python3 scripts/matrix.py
+            PERSONAS=all PLATFORM=ios python3 scripts/matrix.py
+            [ -n "$T" ] && echo token=true || echo token=false; } >> "$GITHUB_OUTPUT"
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.APP_BRANCH }}", path: src, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: expo/expo-github-action@v8
+        with: { eas-version: latest, token: "${{ secrets.EXPO_TOKEN }}" }
+      # Only the three public keys the app needs; everything else is dropped.
+      - name: App settings
+        working-directory: src
+        run: |
+          eas env:pull --environment production --non-interactive >/dev/null
+          grep -E '^EXPO_PUBLIC_(SUPABASE_URL|SUPABASE_ANON_KEY|MAPTILER_KEY)=.' .env.local > keep && mv keep .env.local
+          [ "$(wc -l < .env.local)" -eq 3 ] || { echo "::error::an app setting is missing"; exit 1; }
+      - name: Make the test build look-only
+        working-directory: src
+        run: node ../prepare_app.js && git log -1 --format='Testing %h %s'
+      - name: Build
+        env: { SENTRY_DISABLE_AUTO_UPLOAD: "true", EXPO_TOKEN: "" }
+        run: bash scripts/build/android.sh src expo
+      - name: Encrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: mkdir -p out && openssl enc -aes-256-cbc -pbkdf2 -salt -in app.apk -out out/app.enc -pass env:ARTIFACT_PASSPHRASE
+      - uses: actions/upload-artifact@v4
+        with: { name: app-android, path: out/, retention-days: 3 }
+      - name: Encrypt build log
+        if: always()
+        run: git checkout -- scripts results_public.pem && bash scripts/encrypt_results.sh build-log-android
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: results-build-log-android, path: results.enc/, retention-days: 7 }
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.APP_BRANCH }}", path: src, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Latest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - uses: expo/expo-github-action@v8
+        with: { eas-version: latest, token: "${{ secrets.EXPO_TOKEN }}" }
+      # Only the three public keys the app needs; everything else is dropped.
+      - name: App settings
+        working-directory: src
+        run: |
+          eas env:pull --environment production --non-interactive >/dev/null
+          grep -E '^EXPO_PUBLIC_(SUPABASE_URL|SUPABASE_ANON_KEY|MAPTILER_KEY)=.' .env.local > keep && mv keep .env.local
+          [ "$(wc -l < .env.local)" -eq 3 ] || { echo "::error::an app setting is missing"; exit 1; }
+      - name: Make the test build look-only
+        working-directory: src
+        run: node ../prepare_app.js && git log -1 --format='Testing %h %s'
+      - name: Build
+        env: { SENTRY_DISABLE_AUTO_UPLOAD: "true", EXPO_TOKEN: "" }
+        run: bash scripts/build/ios.sh src expo
+      - name: Encrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: mkdir -p out && openssl enc -aes-256-cbc -pbkdf2 -salt -in app-ios.tgz -out out/app.enc -pass env:ARTIFACT_PASSPHRASE
+      - uses: actions/upload-artifact@v4
+        with: { name: app-ios, path: out/, retention-days: 3 }
+      - name: Encrypt build log
+        if: always()
+        run: git checkout -- scripts results_public.pem && bash scripts/encrypt_results.sh build-log-ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: results-build-log-ios, path: results.enc/, retention-days: 7 }
+  check-android:
+    needs: [build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: app-android }
+      - name: Decrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app.apk -pass env:ARTIFACT_PASSPHRASE
+      - run: pip install -q pillow
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Script
+        run: |
+          printf '%s\n' 'mkdir -p results/check-android' 'adb install -r -g app.apk' 'adb logcat -c' \
+            'adb shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null' 'sleep 20' \
+            'python3 scripts/launch_check.py android results/check-android' > check.sh
+      - name: Phone
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash check.sh
+      - name: Encrypt results
+        if: always()
+        run: git checkout -- scripts results_public.pem && bash scripts/encrypt_results.sh "check-android"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-check-android", path: results.enc/, retention-days: 14 }
+  check-ios:
+    needs: [build-ios]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: app-ios }
+      - name: Decrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app-ios.tgz -pass env:ARTIFACT_PASSPHRASE
+          mkdir -p app && tar xzf app-ios.tgz -C app
+      - name: Latest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Tools
+        run: |
+          bash scripts/ios/install_axe.sh
+          python3 -m pip install -q --break-system-packages pillow
+      - name: Simulator
+        env:
+          MODEL_NAME: iPhone 16
+          IOS_MAJOR: 18
+          LOCALE: ar-LY
+        run: |
+          # Software keyboard on screen, like a real phone
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          python3 scripts/ios/create_sim.py "$MODEL_NAME" "$IOS_MAJOR" | tee -a "$GITHUB_ENV" > "$RUNNER_TEMP/sim.env"
+          UDID=$(grep '^UDID=' "$RUNNER_TEMP/sim.env" | cut -d= -f2)
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+          d() { xcrun simctl spawn "$UDID" defaults write "$@"; }
+          L="${LOCALE:-en-US}"
+          d -g AppleLanguages -array "$L"; d -g AppleLocale -string "${L/-/_}"
+          # Synthetic key events are US key codes: keep a US QWERTY layout,
+          # otherwise on AZERTY "a" becomes "q" and Cmd+A becomes Cmd+Q (quits the app)
+          d -g AppleKeyboards -array "en_US@sw=QWERTY;hw=US"
+          d com.apple.Preferences KeyboardLastUsed -string "en_US@sw=QWERTY;hw=US"
+          for k in KeyboardAutocapitalization KeyboardAutocorrection KeyboardPrediction KeyboardCheckSpelling; do d com.apple.Preferences $k -bool NO; done
+          # No keyboard tips on first typing ("slide to type"): recent iOS reads com.apple.keyboard.preferences
+          for k in DidShowContinuousPathIntroduction KeyboardDidShowProductivityTutorial DidShowGestureKeyboardIntroduction; do
+            d com.apple.Preferences $k -bool YES; d com.apple.keyboard.preferences $k -bool YES
+          done
+          xcrun simctl shutdown "$UDID" && xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+      - name: Launch check
+        run: |
+          mkdir -p results/check-ios
+          xcrun simctl install "$UDID" "$(find app -maxdepth 2 -name '*.app' -type d | head -1)"
+          xcrun simctl launch "$UDID" "$APP_ID"; sleep 15
+          python3 scripts/launch_check.py ios results/check-ios
+      - name: Encrypt results
+        if: always()
+        run: git checkout -- scripts results_public.pem && bash scripts/encrypt_results.sh "check-ios"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-check-ios", path: results.enc/, retention-days: 14 }
+  testers-android:
+    needs: [plan, build-android]
+    if: needs.plan.outputs.token == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.android) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: app-android }
+      - name: Decrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app.apk -pass env:ARTIFACT_PASSPHRASE
+      - run: pip install -q pillow && npm install -g --silent @anthropic-ai/claude-code
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Phone
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          MODEL: sonnet
+          BRIEF: AGENT_BRIEF.md
+          SETUP_BRIEF: none
+          PERSONA: ${{ matrix.persona }}
+          THEME: ${{ matrix.theme }}
+          LOCALE: ${{ matrix.locale }}
+          GEO: ${{ matrix.geo }}
+          DEVICE: ${{ matrix.device || matrix.simulator }}
+          INCREASE_CONTRAST: ${{ matrix.increase_contrast }}
+          COLOR_FILTER: ${{ matrix.color_filter }}
+          BLOCK_HOSTS: ""
+          FONT_SCALE: ${{ matrix.font_scale }}
+          NETWORK: ${{ matrix.network }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash scripts/android/run_agent.sh
+      - name: Encrypt results
+        if: always()
+        run: git checkout -- scripts results_public.pem && bash scripts/encrypt_results.sh "${{ matrix.persona }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-${{ matrix.persona }}", path: results.enc/, retention-days: 14 }
+  testers-ios:
+    needs: [plan, build-ios]
+    if: needs.plan.outputs.token == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.ios) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: app-ios }
+      - name: Decrypt the app
+        env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in app.enc -out app-ios.tgz -pass env:ARTIFACT_PASSPHRASE
+          mkdir -p app && tar xzf app-ios.tgz -C app
+      - name: Latest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Tools
+        run: |
+          bash scripts/ios/install_axe.sh
+          python3 -m pip install -q --break-system-packages pillow
+          npm install -g --silent @anthropic-ai/claude-code
+      - name: Simulator
+        env:
+          MODEL_NAME: ${{ matrix.simulator }}
+          IOS_MAJOR: ${{ matrix.ios }}
+          LOCALE: ${{ matrix.locale }}
+        run: |
+          # Software keyboard on screen, like a real phone
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          python3 scripts/ios/create_sim.py "$MODEL_NAME" "$IOS_MAJOR" | tee -a "$GITHUB_ENV" > "$RUNNER_TEMP/sim.env"
+          UDID=$(grep '^UDID=' "$RUNNER_TEMP/sim.env" | cut -d= -f2)
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+          d() { xcrun simctl spawn "$UDID" defaults write "$@"; }
+          L="${LOCALE:-en-US}"
+          d -g AppleLanguages -array "$L"; d -g AppleLocale -string "${L/-/_}"
+          # Synthetic key events are US key codes: keep a US QWERTY layout,
+          # otherwise on AZERTY "a" becomes "q" and Cmd+A becomes Cmd+Q (quits the app)
+          d -g AppleKeyboards -array "en_US@sw=QWERTY;hw=US"
+          d com.apple.Preferences KeyboardLastUsed -string "en_US@sw=QWERTY;hw=US"
+          for k in KeyboardAutocapitalization KeyboardAutocorrection KeyboardPrediction KeyboardCheckSpelling; do d com.apple.Preferences $k -bool NO; done
+          # No keyboard tips on first typing ("slide to type"): recent iOS reads com.apple.keyboard.preferences
+          for k in DidShowContinuousPathIntroduction KeyboardDidShowProductivityTutorial DidShowGestureKeyboardIntroduction; do
+            d com.apple.Preferences $k -bool YES; d com.apple.keyboard.preferences $k -bool YES
+          done
+          xcrun simctl shutdown "$UDID" && xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+      - name: Tester
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          MODEL: sonnet
+          BRIEF: AGENT_BRIEF.md
+          SETUP_BRIEF: none
+          PERSONA: ${{ matrix.persona }}
+          THEME: ${{ matrix.theme }}
+          LOCALE: ${{ matrix.locale }}
+          GEO: ${{ matrix.geo }}
+          DEVICE: ${{ matrix.device || matrix.simulator }}
+          INCREASE_CONTRAST: ${{ matrix.increase_contrast }}
+          COLOR_FILTER: ${{ matrix.color_filter }}
+          BLOCK_HOSTS: ""
+          APP_ID: ${{ env.APP_ID }}
+          TEXT_SIZE: ${{ matrix.text_size }}
+          REDUCE_MOTION: ${{ matrix.reduce_motion }}
+        run: bash scripts/ios/run_agent.sh
+      - name: Encrypt results
+        if: always()
+        run: git checkout -- scripts results_public.pem && bash scripts/encrypt_results.sh "${{ matrix.persona }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-${{ matrix.persona }}", path: results.enc/, retention-days: 14 }
